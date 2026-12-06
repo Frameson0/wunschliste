@@ -1089,3 +1089,101 @@ body.theme-plain {
 .start__arrow { grid-column: 2; grid-row: 1 / span 2; width: 22px; height: 22px; fill: none; stroke: var(--berry); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .start__empty { padding: 8px 4px; }
 .pill--last { background: var(--mustard); color: var(--fir); }
+
+/* ===== Wichtel-Los: gefalteter Zettel oben auf der Seite ===== */
+.los {
+  --half: 92px;
+  --c: var(--berry);
+  position: relative;
+  width: min(100% - 2 * var(--gutter), 400px);
+  margin: 26px auto 4px;
+  text-align: center;
+}
+.los__slip {
+  position: relative;
+  height: var(--half);
+  perspective: 900px;
+  filter: drop-shadow(0 1px 0 rgba(18, 59, 47, 0.1)) drop-shadow(0 10px 18px rgba(18, 59, 47, 0.14));
+}
+.los.is-open .los__slip { height: calc(var(--half) * 2); }
+.los__top, .los__front, .los__back {
+  width: 100%;
+  height: var(--half);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 18px;
+  background: var(--paper);
+}
+.los__top { border-radius: 10px 10px 0 0; justify-content: flex-end; padding-bottom: 8px; }
+.los__hello { font-size: 1.08rem; color: var(--fir-soft); }
+.los__flap {
+  position: absolute;
+  left: 0; right: 0; top: var(--half);
+  height: var(--half);
+  transform-origin: 50% 0;
+  transform-style: preserve-3d;
+  transform: rotateX(180deg);
+}
+.los.is-open .los__flap { transform: none; }
+.los__front, .los__back { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+.los__front {
+  border-radius: 0 0 10px 10px;
+  justify-content: flex-start;
+  background: linear-gradient(rgba(18, 59, 47, 0.07), transparent 14px) var(--paper);
+  border-bottom: 6px solid var(--c);
+}
+.los__name { font-size: clamp(2.2rem, 11vw, 3.1rem); line-height: 1.15; font-weight: 760; letter-spacing: -0.03em; white-space: nowrap; }
+.los__ch { display: inline-block; white-space: pre; }
+.los__back {
+  transform: rotateX(180deg);
+  border: 0;
+  border-radius: 10px 10px 4px 4px;
+  background: var(--berry);
+  color: #fff;
+  cursor: pointer;
+  gap: 2px;
+}
+.los.is-open .los__back { pointer-events: none; }
+.los__title { font-size: 1.4rem; font-weight: 720; letter-spacing: -0.015em; }
+.los__cta { font-size: 1rem; }
+.los__after { display: grid; justify-items: center; gap: 8px; }
+.los.is-open .los__after { margin-top: 16px; }
+.los__after .btn { white-space: normal; }
+
+.los.is-shaking .los__slip { animation: los-shake 0.55s ease-in-out infinite; }
+@keyframes los-shake {
+  20% { transform: rotate(-2.5deg) translateY(-3px); }
+  50% { transform: rotate(2.5deg) translateY(-5px); }
+  80% { transform: rotate(-1.5deg) translateY(-2px); }
+}
+.los.is-opening .los__slip { animation: los-grow 0.8s cubic-bezier(0.3, 0, 0.2, 1) both; }
+.los.is-opening .los__flap { animation: los-unfold 0.8s cubic-bezier(0.3, 0, 0.2, 1) both; }
+.los.is-opening .los__ch { animation: los-letter 0.5s cubic-bezier(0.3, 1.6, 0.5, 1) both; animation-delay: calc(0.75s + var(--i) * 60ms); }
+.los.is-opening .los__after { animation: los-fade 0.5s ease-out 1.6s both; }
+@keyframes los-grow { from { height: var(--half); } }
+@keyframes los-unfold { from { transform: rotateX(180deg); } }
+@keyframes los-letter { from { transform: translateY(18px) scale(0.4); opacity: 0; } }
+@keyframes los-fade { from { opacity: 0; } }
+
+.los__confetti { position: absolute; left: 50%; top: calc(var(--half) * 1.2); pointer-events: none; z-index: 5; }
+.los__confetti i { position: absolute; width: 8px; height: 12px; border-radius: 2px; opacity: 0; animation: los-confetti 1.5s cubic-bezier(0.15, 0.7, 0.4, 1) var(--d) both; }
+@keyframes los-confetti {
+  0% { transform: none; opacity: 1; }
+  70% { opacity: 1; }
+  100% { transform: translate(var(--x), calc(var(--y) + 60px)) rotate(var(--r)); opacity: 0; }
+}
+
+/* Auslosung in der Verwaltung */
+.lots .paper__inner { display: grid; gap: 14px; }
+.lots h2 { margin-bottom: 0; }
+.lots__form { display: grid; gap: 10px; }
+.lots__label { font-weight: 560; }
+.lots__row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.lots__row select { flex: 1 1 110px; width: auto; min-width: 0; }
+.lots__pairs, .lots__people { list-style: none; margin: 0; padding: 0; }
+.lots__pairs li { padding: 4px 0; }
+.lots__people { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+.lots__people span { color: var(--fir-soft); font-size: 0.92rem; }
+.lots__people .is-opened span { color: #2f7a5a; font-weight: 620; }

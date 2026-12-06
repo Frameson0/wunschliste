@@ -1,5 +1,6 @@
 import { fetchPreview } from './preview.js';
 import { amazonSearch, searchConfigured, SearchUnavailable } from './amazon.js';
+import { drawPairs } from './draw.js';
 
 // ---------- Hilfsfunktionen ----------
 
@@ -132,6 +133,23 @@ async function isMember(env, roundId, personId) {
   );
 }
 
+const hasDraw = async (env, roundId) =>
+  Boolean(await env.DB.prepare('SELECT 1 FROM draws WHERE round_id = ? LIMIT 1').bind(roundId).first());
+
+// Stand der Auslosung für die Verwaltung. Absichtlich ohne die Paare: Eric wichtelt selbst mit.
+async function drawStatus(env, roundId) {
+  const [lots, excl] = await env.DB.batch([
+    env.DB.prepare('SELECT giver_id, created_at, revealed_at FROM draws WHERE round_id = ? ORDER BY giver_id').bind(roundId),
+    env.DB.prepare('SELECT a_id, b_id FROM draw_exclusions WHERE round_id = ?').bind(roundId),
+  ]);
+  return {
+    round_id: roundId,
+    drawn_at: lots.results.length ? lots.results[0].created_at : null,
+    lots: lots.results.map((l) => ({ person_id: l.giver_id, opened: Boolean(l.revealed_at) })),
+    exclusions: excl.results.map((e) => [e.a_id, e.b_id]),
+  };
+}
+
 async function state(env, { familyId, roundId, viewerId }) {
   // Ohne Anmeldung gibt es nur Namen, keine Wunschzettel (und damit auch keine Kauf-Markierungen)
   const features = { amazonSearch: searchConfigured(env), test: Boolean(env.TEST_MODE) };
@@ -142,14 +160,14 @@ async function state(env, { familyId, roundId, viewerId }) {
     const lists = (
       await env.DB.prepare(`SELECT ${ROUND_COLS} FROM rounds WHERE is_current = 1 ORDER BY year DESC, exchange_date, id DESC`).all()
     ).results;
-    return { viewer: viewerId || null, families, lists, family: null, rounds: [], round: null, people: [], family_people: [], members: [], items: [], features };
+    return { viewer: viewerId || null, families, lists, family: null, rounds: [], round: null, people: [], family_people: [], members: [], items: [], draw: null, features };
   }
   const rounds = (
     await env.DB.prepare(`SELECT ${ROUND_COLS} FROM rounds WHERE family_id = ? ORDER BY year DESC, id DESC`).bind(family.id).all()
   ).results;
   const round = rounds.find((r) => r.id === roundId) || rounds.find((r) => r.is_current) || rounds[0] || null;
   const rid = round ? round.id : 0;
-  const [people, familyPeople, members, items] = await env.DB.batch([
+  const [people, familyPeople, members, items, lot] = await env.DB.batch([
     env.DB.prepare(
       `SELECT id, name, color, about, (pin IS NOT NULL) AS has_pin FROM people
        WHERE id IN (SELECT person_id FROM family_members WHERE family_id = ?)
@@ -159,7 +177,16 @@ async function state(env, { familyId, roundId, viewerId }) {
     env.DB.prepare('SELECT person_id FROM family_members WHERE family_id = ?').bind(family.id),
     env.DB.prepare('SELECT person_id FROM round_members WHERE round_id = ?').bind(rid),
     env.DB.prepare('SELECT * FROM items WHERE round_id = ? ORDER BY favorite DESC, created_at DESC, id DESC').bind(viewerId ? rid : 0),
+    env.DB.prepare('SELECT receiver_id, revealed_at FROM draws WHERE round_id = ? AND giver_id = ?').bind(rid, viewerId || 0),
   ]);
+  const myLot = lot.results[0];
+  // Beim Wichteln würde der Name am Kauf verraten, wer wen gezogen hat: dann nur "gekauft" (-1) ohne Namen
+  const secret = rid ? await hasDraw(env, rid) : false;
+  const showItem = (it) => {
+    if (it.person_id === viewerId) return { ...it, purchased_by: null, purchased_at: null };
+    if (secret && it.purchased_by && it.purchased_by !== viewerId) return { ...it, purchased_by: -1 };
+    return it;
+  };
   return {
     viewer: viewerId || null,
     families,
@@ -170,9 +197,9 @@ async function state(env, { familyId, roundId, viewerId }) {
     family_people: familyPeople.results.map((m) => m.person_id),
     members: members.results.map((m) => m.person_id),
     // Kauf-Markierungen auf dem eigenen Wunschzettel nie an die beschenkte Person schicken
-    items: items.results.map((it) =>
-      it.person_id === viewerId ? { ...it, purchased_by: null, purchased_at: null } : it,
-    ),
+    items: items.results.map(showItem),
+    // Nur das eigene Los, und den Namen erst, wenn es geöffnet wurde
+    draw: myLot ? { opened: Boolean(myLot.revealed_at), receiver_id: myLot.revealed_at ? myLot.receiver_id : null } : null,
     features,
   };
 }
@@ -319,6 +346,7 @@ async function route(request, env, url) {
       if (buyer === item.person_id) fail(400, 'Deine eigenen Wünsche kannst du nicht als gekauft markieren.');
       if (!(await isMember(env, item.round_id, buyer))) fail(400, 'Du machst in dieser Gruppe nicht mit.');
       if (item.purchased_by && item.purchased_by !== buyer) {
+        if (await hasDraw(env, item.round_id)) fail(409, 'Das hat schon jemand gekauft.');
         const who = await env.DB.prepare('SELECT name FROM people WHERE id = ?').bind(item.purchased_by).first();
         fail(409, `${who ? who.name : 'Jemand'} hat das schon gekauft.`);
       }
@@ -374,6 +402,19 @@ async function route(request, env, url) {
     }
   }
 
+  // Eigenes Wichtel-Los öffnen
+  if (m === 'POST' && a === 'draw' && b === 'open') {
+    const viewer = await requireViewer(request, env);
+    const d = await body(request);
+    const lot = await env.DB.prepare(
+      "UPDATE draws SET revealed_at = COALESCE(revealed_at, datetime('now')) WHERE round_id = ? AND giver_id = ? RETURNING receiver_id",
+    )
+      .bind(intOrNull(d.round_id) || 0, viewer)
+      .first();
+    if (!lot) fail(404, 'Für dich gibt es hier gerade kein Los.');
+    return json({ receiver_id: lot.receiver_id });
+  }
+
   // "Gut zu wissen" einer Person (darf jede*r für sich selbst pflegen)
   if (m === 'PATCH' && a === 'people' && b && !c) {
     if ((await requireViewer(request, env)) !== intOrNull(b)) fail(403, 'Das kannst du nur für dich selbst ändern.');
@@ -400,6 +441,48 @@ async function route(request, env, url) {
         .bind(q('family') || 0)
         .all();
       return json(rows.results);
+    }
+
+    // Wichtel-Lose einer Gruppe
+    if (b === 'draws' && c) {
+      const round = await loadRound(env, intOrNull(c));
+      if (m === 'GET') return json(await drawStatus(env, round.id));
+      assertEditable(round);
+
+      if (m === 'PATCH') {
+        const d = await body(request);
+        if (!Array.isArray(d.exclusions)) fail(400, 'Es fehlen die Paare.');
+        const pairs = d.exclusions
+          .map((x) => (Array.isArray(x) ? x.map(intOrNull).sort((x1, x2) => x1 - x2) : []))
+          .filter((x) => x.length === 2 && x[0] && x[1] && x[0] !== x[1]);
+        await env.DB.batch([
+          env.DB.prepare('DELETE FROM draw_exclusions WHERE round_id = ?').bind(round.id),
+          ...pairs.map(([x, y]) =>
+            env.DB.prepare('INSERT OR IGNORE INTO draw_exclusions (round_id, a_id, b_id) VALUES (?, ?, ?)').bind(round.id, x, y),
+          ),
+        ]);
+        return json(await drawStatus(env, round.id));
+      }
+
+      if (m === 'POST') {
+        const d = await body(request);
+        // Schutz vor Doppeltipp: Eine bestehende Auslosung wird nur ausdrücklich ersetzt
+        if (!d.replace && (await hasDraw(env, round.id))) fail(409, 'In dieser Gruppe ist schon ausgelost.');
+        const ids = (await env.DB.prepare('SELECT person_id FROM round_members WHERE round_id = ?').bind(round.id).all()).results.map((x) => x.person_id);
+        if (ids.length < 3) fail(400, 'Zum Auslosen müssen mindestens 3 Personen mitmachen.');
+        const pairs = drawPairs(ids, (await drawStatus(env, round.id)).exclusions);
+        if (!pairs) fail(400, 'Mit diesen Ausnahmen geht die Auslosung nicht auf. Nimm eine Ausnahme heraus.');
+        await env.DB.batch([
+          env.DB.prepare('DELETE FROM draws WHERE round_id = ?').bind(round.id),
+          ...pairs.map(([g, r]) => env.DB.prepare('INSERT INTO draws (round_id, giver_id, receiver_id) VALUES (?, ?, ?)').bind(round.id, g, r)),
+        ]);
+        return json(await drawStatus(env, round.id), 201);
+      }
+
+      if (m === 'DELETE') {
+        await env.DB.prepare('DELETE FROM draws WHERE round_id = ?').bind(round.id).run();
+        return json(await drawStatus(env, round.id));
+      }
     }
 
     // Familien
@@ -455,6 +538,10 @@ async function route(request, env, url) {
         if (!name) fail(400, 'Bitte einen Namen eingeben.');
         if (!familyId) fail(400, 'Es fehlt die Familie.');
         const color = isColor(d.color) ? d.color : '#C42F45';
+        const joinRound = intOrNull(d.join_round_id);
+        if (joinRound && (await hasDraw(env, joinRound))) {
+          fail(409, 'In dieser Gruppe ist schon ausgelost. Lösch zuerst die Auslosung oder nimm den Haken bei „macht mit“ heraus.');
+        }
         // Gibt es die Person schon (z. B. aus der anderen Familie)? Dann nur verknüpfen.
         let person = await env.DB.prepare('SELECT id, name, color, about FROM people WHERE name = ? COLLATE NOCASE').bind(name).first();
         const existed = Boolean(person);
@@ -466,7 +553,6 @@ async function route(request, env, url) {
         const stmts = [
           env.DB.prepare('INSERT OR IGNORE INTO family_members (family_id, person_id) VALUES (?, ?)').bind(familyId, person.id),
         ];
-        const joinRound = intOrNull(d.join_round_id);
         if (joinRound) {
           stmts.push(
             env.DB.prepare(
@@ -512,7 +598,16 @@ async function route(request, env, url) {
       if (m === 'DELETE' && id) {
         const familyId = q('family');
         if (!familyId) fail(400, 'Es fehlt die Familie.');
+        const open = await env.DB.prepare(
+          `SELECT rounds.title FROM draws JOIN rounds ON rounds.id = draws.round_id
+           WHERE draws.giver_id = ? AND rounds.family_id = ? AND rounds.is_current = 1 LIMIT 1`,
+        )
+          .bind(id, familyId)
+          .first();
+        if (open) fail(409, `Diese Person hat ein Los in „${open.title}“. Lösch dort zuerst die Auslosung.`);
         await env.DB.batch([
+          env.DB.prepare('DELETE FROM draws WHERE (giver_id = ? OR receiver_id = ?) AND round_id IN (SELECT id FROM rounds WHERE family_id = ?)').bind(id, id, familyId),
+          env.DB.prepare('DELETE FROM draw_exclusions WHERE (a_id = ? OR b_id = ?) AND round_id IN (SELECT id FROM rounds WHERE family_id = ?)').bind(id, id, familyId),
           env.DB.prepare('DELETE FROM items WHERE person_id = ? AND round_id IN (SELECT id FROM rounds WHERE family_id = ?)').bind(id, familyId),
           env.DB.prepare('DELETE FROM round_members WHERE person_id = ? AND round_id IN (SELECT id FROM rounds WHERE family_id = ?)').bind(id, familyId),
           env.DB.prepare('DELETE FROM family_members WHERE person_id = ? AND family_id = ?').bind(id, familyId),
@@ -583,7 +678,12 @@ async function route(request, env, url) {
           ),
         ];
         if (Array.isArray(d.member_ids)) {
-          const ids = d.member_ids.map(intOrNull).filter(Boolean);
+          const ids = [...new Set(d.member_ids.map(intOrNull).filter(Boolean))];
+          const before = (await env.DB.prepare('SELECT person_id FROM round_members WHERE round_id = ?').bind(id).all()).results.map((x) => x.person_id);
+          const changed = ids.length !== before.length || ids.some((x) => !before.includes(x));
+          if (changed && (await hasDraw(env, id))) {
+            fail(409, 'Hier ist schon ausgelost. Lösch zuerst die Auslosung, dann kannst du ändern, wer mitmacht.');
+          }
           stmts.push(env.DB.prepare('DELETE FROM round_members WHERE round_id = ?').bind(id));
           ids.forEach((pid) =>
             stmts.push(env.DB.prepare('INSERT INTO round_members (round_id, person_id) VALUES (?, ?)').bind(id, pid)),
@@ -594,6 +694,8 @@ async function route(request, env, url) {
       }
       if (m === 'DELETE' && id) {
         await env.DB.batch([
+          env.DB.prepare('DELETE FROM draws WHERE round_id = ?').bind(id),
+          env.DB.prepare('DELETE FROM draw_exclusions WHERE round_id = ?').bind(id),
           env.DB.prepare('DELETE FROM items WHERE round_id = ?').bind(id),
           env.DB.prepare('DELETE FROM round_members WHERE round_id = ?').bind(id),
           env.DB.prepare('DELETE FROM rounds WHERE id = ?').bind(id),

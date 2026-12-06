@@ -35,6 +35,8 @@ const S = {
   forgot: 0,        // Schritt beim "Code vergessen"
   pinFirst: '',     // beim ersten Festlegen: der zuerst eingegebene Code
   pins: [],         // Codes für die Verwaltung
+  lots: null,       // Stand der Auslosung für die Verwaltung (ohne die Paare)
+  opening: false,   // das eigene Los geht gerade auf
   // In der Testversion gilt auch das Passwort, mit dem du auf der Live-Seite angemeldet bist
   adminKey: store.get(KEYS.admin) || (TEST ? store.get('wunschliste.admin') || '' : ''),
   needAdmin: false,
@@ -173,6 +175,7 @@ async function load() {
   S.me = d.viewer && d.members.includes(d.viewer) ? d.viewer : null;
   if (S.adminOk && route().view === 'admin' && d.family) {
     S.pins = await api(`/api/admin/pins?family=${d.family.id}`, { admin: true }).catch(() => []);
+    S.lots = d.round ? await api(`/api/admin/draws/${d.round.id}`, { admin: true }).catch(() => null) : null;
   }
 }
 
@@ -343,6 +346,49 @@ function thumb(it, size = '') {
   return `<span class="thumb ${size} ${src ? '' : 'is-empty'}">${
     src ? `<img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('is-empty');this.remove()">` : ''
   }</span>`;
+}
+
+// ---------- Wichtel-Los ----------
+
+// Gefalteter Zettel: Die untere Hälfte liegt über der oberen und klappt beim Öffnen herunter.
+function losBox() {
+  const d = S.data.draw;
+  const me = person(S.me);
+  if (!d || !me) return '';
+  const to = d.opened ? person(d.receiver_id) : null;
+  return `
+  <section class="los ${to ? 'is-open' : ''}" aria-label="Dein Wichtel-Los" ${to ? `style="--c:${esc(to.color)}"` : ''}>
+    <div class="los__slip">
+      <div class="los__top"><span class="los__hello">${esc(me.name)}, du beschenkst</span></div>
+      <div class="los__flap">
+        <div class="los__front"><strong class="los__name">${to ? losName(to) : ''}</strong></div>
+        ${
+          to
+            ? '<div class="los__back" aria-hidden="true"></div>'
+            : `<button class="los__back" type="button" data-act="open-lot"><span class="los__title">Dein Wichtel-Los</span><span class="los__cta">Tippen zum Öffnen</span></button>`
+        }
+      </div>
+    </div>
+    <div class="los__after">${to ? losAfter(to) : ''}</div>
+  </section>`;
+}
+const losName = (p) => `<span class="sr">${esc(p.name)}</span>${[...p.name].map((ch, i) => `<span class="los__ch" style="--i:${i}" aria-hidden="true">${esc(ch)}</span>`).join('')}`;
+const losAfter = (p) => `
+  <a class="btn btn--primary" href="#/p/${p.id}">${esc(genitive(p.name))} Wunschzettel ansehen</a>
+  <p class="hint">Pst, nicht verraten! Das siehst nur du.</p>`;
+
+function losConfetti(box, color) {
+  const colors = [color, '#E3A82B', '#C42F45', '#2F7A5A', '#3B7BBF'];
+  const wrap = document.createElement('div');
+  wrap.className = 'los__confetti';
+  wrap.setAttribute('aria-hidden', 'true');
+  wrap.innerHTML = Array.from({ length: 36 }, (_, i) => {
+    const a = Math.random() * Math.PI * 2;
+    const dist = 70 + Math.random() * 110;
+    return `<i style="--x:${Math.round(Math.cos(a) * dist)}px;--y:${Math.round(Math.sin(a) * dist * 0.7 - 50)}px;--r:${Math.round(Math.random() * 720 - 360)}deg;--d:${Math.round(Math.random() * 120)}ms;background:${esc(colors[i % colors.length])}"></i>`;
+  }).join('');
+  box.appendChild(wrap);
+  setTimeout(() => wrap.remove(), 2000);
 }
 
 // ---------- Ansichten ----------
@@ -527,6 +573,7 @@ function viewHome() {
   ${topbar()}
   ${archiveBanner()}
   ${garland(members())}
+  ${losBox()}
   <main id="main" class="home">
     <div class="intro">
       <h1>${esc(r ? r.title : 'Wunschliste')}</h1>
@@ -836,6 +883,7 @@ function viewPerson(id) {
   ${topbar()}
   ${archiveBanner()}
   ${garland(members(), { activeId: id })}
+  ${own ? losBox() : ''}
   <main id="main" class="profile" style="--c:${esc(p.color)}">
     <div class="profile__main">
       <h1 class="profile__title">${own ? 'Dein Wunschzettel' : `${esc(genitive(p.name))} Wunschzettel`}</h1>
@@ -979,6 +1027,58 @@ function viewAdmin() {
     </div></section>`
     : '';
 
+  const lots = r && S.lots && S.lots.round_id === r.id ? S.lots : null;
+  const nameOf = (id) => esc((person(id) || { name: '?' }).name);
+  const opened = lots ? lots.lots.filter((l) => l.opened).length : 0;
+  const memberOptions = members().map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  const pairs = lots ? lots.exclusions.filter((x) => x.every((id) => S.data.members.includes(id))) : [];
+  const pairList = pairs.length
+    ? `<ul class="lots__pairs">${pairs
+        .map(([x, y]) => `<li>${nameOf(x)} und ${nameOf(y)}${lots.drawn_at ? '' : ` <button class="linklike" type="button" data-act="admin-del-pair" data-a="${x}" data-b="${y}" aria-label="Ausnahme ${nameOf(x)} und ${nameOf(y)} entfernen">Entfernen</button>`}</li>`)
+        .join('')}</ul>`
+    : '';
+  let drawBox = '';
+  if (lots && lots.drawn_at) {
+    drawBox = `
+    <section class="paper lots"><div class="paper__inner">
+      <h2>Wichtel-Lose für ${esc(r.title)}</h2>
+      <p>Ausgelost am ${esc(fmtDay(lots.drawn_at))}. ${opened} von ${lots.lots.length} ${lots.lots.length === 1 ? 'Los' : 'Losen'} geöffnet.</p>
+      <ul class="lots__people">${lots.lots.map((l) => `<li class="${l.opened ? 'is-opened' : ''}">${nameOf(l.person_id)} <span>${l.opened ? 'geöffnet' : 'noch zu'}</span></li>`).join('')}</ul>
+      ${pairs.length ? `<p class="muted">Ziehen sich nicht gegenseitig:</p>${pairList}` : ''}
+      <p class="hint">Wer wen gezogen hat, steht auch hier nicht. So kannst du selbst mitwichteln.</p>
+      ${
+        r.is_current
+          ? `<div class="actions">
+        <button class="btn btn--ghost" type="button" data-act="admin-draw">Neu auslosen</button>
+        <button class="btn btn--ghost btn--danger" type="button" data-act="admin-del-draw">Auslosung löschen</button>
+      </div>`
+          : ''
+      }
+    </div></section>`;
+  } else if (lots && r.is_current) {
+    drawBox = `
+    <section class="paper lots"><div class="paper__inner">
+      <h2>Wichtel-Lose für ${esc(r.title)}</h2>
+      <p class="muted">Jede Person zieht eine andere. Nach der Auslosung liegt bei allen oben ein gefalteter Zettel, den nur sie selbst öffnen können. Auch du siehst nur dein eigenes Los.</p>
+      ${
+        members().length < 3
+          ? '<p class="note">Zum Auslosen müssen mindestens 3 Personen mitmachen.</p>'
+          : `
+      <form data-form="admin-add-pair" class="lots__form">
+        <p class="lots__label">Sollen sich zwei nicht gegenseitig ziehen, zum Beispiel Paare?</p>
+        ${pairList}
+        <div class="lots__row">
+          <select name="a" aria-label="Erste Person" required><option value="">Person</option>${memberOptions}</select>
+          <span>und</span>
+          <select name="b" aria-label="Zweite Person" required><option value="">Person</option>${memberOptions}</select>
+          <button class="btn btn--ghost btn--small" type="submit">Hinzufügen</button>
+        </div>
+      </form>
+      <div><button class="btn btn--primary" type="button" data-act="admin-draw">Jetzt auslosen (${members().length} Personen)</button></div>`
+      }
+    </div></section>`;
+  }
+
   const newBox = `
     <section class="paper"><div class="paper__inner">
       <h2>Neue Gruppe anlegen</h2>
@@ -1045,6 +1145,7 @@ function viewAdmin() {
     ${famTabs}
     ${groupsBox}
     ${editBox}
+    ${drawBox}
     ${newBox}
     ${peopleBox}
     ${familiesBox}
@@ -1099,7 +1200,7 @@ function applyTheme() {
 
 function busyTyping() {
   const a = document.activeElement;
-  return Boolean(S.pinFor || S.draft || S.editing || S.sheet.open || S.tour || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)));
+  return Boolean(S.opening || S.pinFor || S.draft || S.editing || S.sheet.open || S.tour || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)));
 }
 
 async function refresh({ quiet = false } = {}) {
@@ -1218,6 +1319,62 @@ const actions = {
       const inp = $('#pin');
       if (inp) { inp.value = res.pin; inp.focus(); }
     } catch (e) { toast(e.message, 'is-error'); }
+  },
+  async 'open-lot'(el) {
+    if (S.opening) return;
+    S.opening = true;
+    const box = el.closest('.los');
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const wait = (ms) => new Promise((ok) => setTimeout(ok, calm ? 0 : ms));
+    box.classList.add('is-shaking');
+    try {
+      const [res] = await Promise.all([api('/api/draw/open', { method: 'POST', body: { round_id: round().id } }), wait(1100)]);
+      const to = person(res.receiver_id);
+      S.data.draw = { opened: true, receiver_id: res.receiver_id };
+      if (to && box.isConnected) {
+        box.style.setProperty('--c', to.color);
+        $('.los__name', box).innerHTML = losName(to);
+        $('.los__after', box).innerHTML = losAfter(to);
+        box.classList.remove('is-shaking');
+        box.classList.add('is-opening', 'is-open');
+        el.disabled = true;
+        await wait(850);
+        if (!calm && box.isConnected) losConfetti(box, to.color);
+        await wait(2000);
+      }
+      S.opening = false;
+      if (box.isConnected) {
+        const hadFocus = !document.activeElement || document.activeElement === document.body || box.contains(document.activeElement);
+        box.outerHTML = losBox();
+        const link = $('.los__after a');
+        if (hadFocus && link) link.focus({ preventScroll: true });
+      }
+    } catch (e) {
+      S.opening = false;
+      box.classList.remove('is-shaking');
+      toast(e.message, 'is-error');
+      if (e.status === 404) refresh({ quiet: true });
+    }
+  },
+  async 'admin-draw'() {
+    const r = round();
+    const again = Boolean(S.lots && S.lots.drawn_at);
+    const names = members().map((p) => p.name).join(', ');
+    const msg = again
+      ? `${r.title} neu auslosen? Alle bisherigen Lose werden ungültig${S.lots.lots.some((l) => l.opened) ? ', auch die schon geöffneten. Sag am besten allen Bescheid' : ''}.`
+      : `Lose für ${r.title} ziehen?\n\nMit dabei: ${names}`;
+    if (!confirm(msg)) return;
+    await adminCall(`/api/admin/draws/${r.id}`, { method: 'POST', body: { replace: again } }, 'Ausgelost! Alle finden ihr Los jetzt oben auf der Seite.');
+  },
+  async 'admin-del-draw'() {
+    const r = round();
+    if (!confirm(`Auslosung für ${r.title} löschen? Alle Lose verschwinden, auch die schon geöffneten.`)) return;
+    await adminCall(`/api/admin/draws/${r.id}`, { method: 'DELETE' }, 'Auslosung gelöscht');
+  },
+  async 'admin-del-pair'(el) {
+    const [a, b] = [parseInt(el.dataset.a, 10), parseInt(el.dataset.b, 10)];
+    const exclusions = S.lots.exclusions.filter(([x, y]) => !(x === a && y === b));
+    await adminCall(`/api/admin/draws/${round().id}`, { method: 'PATCH', body: { exclusions } }, 'Ausnahme entfernt');
   },
   'sheet-open'(el) { openSheet(el); },
   tour() { startTour(); },
@@ -1516,6 +1673,11 @@ const forms = {
     };
     await adminCall(`/api/admin/rounds/${f.dataset.id}`, { method: 'PATCH', body }, 'Gruppe gespeichert');
     resetBrowse();
+  },
+  async 'admin-add-pair'(f) {
+    const [a, b] = [parseInt(f.a.value, 10), parseInt(f.b.value, 10)];
+    if (a === b) return toast('Wähl zwei verschiedene Personen.', 'is-error');
+    await adminCall(`/api/admin/draws/${round().id}`, { method: 'PATCH', body: { exclusions: [...S.lots.exclusions, [a, b]] } }, 'Ausnahme gespeichert');
   },
   async 'admin-person'(f) {
     const id = f.dataset.id;
@@ -1846,6 +2008,7 @@ function tourSteps() {
   const me = person(S.me);
   return [
     { sel: '.garland', title: 'Das ist die Familie', text: `Jede${isXmas() ? ' Kugel' : 'r Kreis'} ist eine Person. Dein${isXmas() ? 'e Kugel' : ' Kreis'} ist mit „du“ markiert, ${esc(me ? me.name : '')}.` },
+    { sel: '.los', title: 'Dein Wichtel-Los', text: 'Auf diesem Zettel steht, wen du beschenkst. Ist er noch gefaltet, tipp darauf. Nur du kannst ihn sehen.' },
     { sel: '.finder', title: 'Wünsche finden', text: 'Schreib hier hinein, was du dir wünschst, zum Beispiel „Tee“. Dann tippst du auf „Suchen“.' },
     {
       sel: '.finder',
