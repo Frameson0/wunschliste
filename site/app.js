@@ -200,6 +200,8 @@ function setGroup(id) {
 
 // ---------- abgeleitete Daten ----------
 
+const drawers = () => members().filter((p) => !(S.lots && S.lots.skips.includes(p.id)));
+const drawLabel = () => `Jetzt auslosen (${drawers().length} ${drawers().length === 1 ? 'Person' : 'Personen'})`;
 const round = () => S.data && S.data.round;
 const editableRound = () => Boolean(round() && round().is_current);
 const people = () => (S.data ? S.data.people : []);
@@ -1037,6 +1039,7 @@ function viewAdmin() {
         .map(([x, y]) => `<li>${nameOf(x)} und ${nameOf(y)}${lots.drawn_at ? '' : ` <button class="linklike" type="button" data-act="admin-del-pair" data-a="${x}" data-b="${y}" aria-label="Ausnahme ${nameOf(x)} und ${nameOf(y)} entfernen">Entfernen</button>`}</li>`)
         .join('')}</ul>`
     : '';
+  const noLot = lots ? members().filter((p) => !lots.lots.some((l) => l.person_id === p.id)) : [];
   let drawBox = '';
   if (lots && lots.drawn_at) {
     drawBox = `
@@ -1044,6 +1047,7 @@ function viewAdmin() {
       <h2>Wichtel-Lose für ${esc(r.title)}</h2>
       <p>Ausgelost am ${esc(fmtDay(lots.drawn_at))}. ${opened} von ${lots.lots.length} ${lots.lots.length === 1 ? 'Los' : 'Losen'} geöffnet.</p>
       <ul class="lots__people">${lots.lots.map((l) => `<li class="${l.opened ? 'is-opened' : ''}">${nameOf(l.person_id)} <span>${l.opened ? 'geöffnet' : 'noch zu'}</span></li>`).join('')}</ul>
+      ${noLot.length ? `<p class="muted">Ohne Los: ${noLot.map((p) => esc(p.name)).join(', ')}</p>` : ''}
       ${pairs.length ? `<p class="muted">Ziehen sich nicht gegenseitig:</p>${pairList}` : ''}
       <p class="hint">Wer wen gezogen hat, steht auch hier nicht. So kannst du selbst mitwichteln.</p>
       ${
@@ -1059,11 +1063,15 @@ function viewAdmin() {
     drawBox = `
     <section class="paper lots"><div class="paper__inner">
       <h2>Wichtel-Lose für ${esc(r.title)}</h2>
-      <p class="muted">Jede Person zieht eine andere. Nach der Auslosung liegt bei allen oben ein gefalteter Zettel, den nur sie selbst öffnen können. Auch du siehst nur dein eigenes Los.</p>
+      <p class="muted">Jede Person zieht eine andere. Nach der Auslosung liegt bei allen, die mitwichteln, oben ein gefalteter Zettel, den nur sie selbst öffnen können. Auch du siehst nur dein eigenes Los.</p>
       ${
         members().length < 3
           ? '<p class="note">Zum Auslosen müssen mindestens 3 Personen mitmachen.</p>'
           : `
+      <fieldset class="field"><legend>Wer wichtelt mit?</legend>
+        <div class="checks">${members().map((p) => `<label class="check"><input type="checkbox" data-lot-member value="${p.id}" ${lots.skips.includes(p.id) ? '' : 'checked'}> ${esc(p.name)}</label>`).join('')}</div>
+        <p class="hint">Ohne Haken gibt es kein Los, zum Beispiel für Kinder. Der Wunschzettel bleibt.</p>
+      </fieldset>
       <form data-form="admin-add-pair" class="lots__form">
         <p class="lots__label">Sollen sich zwei nicht gegenseitig ziehen, zum Beispiel Paare?</p>
         ${pairList}
@@ -1074,7 +1082,7 @@ function viewAdmin() {
           <button class="btn btn--ghost btn--small" type="submit">Hinzufügen</button>
         </div>
       </form>
-      <div><button class="btn btn--primary" type="button" data-act="admin-draw">Jetzt auslosen (${members().length} Personen)</button></div>`
+      <div><button class="btn btn--primary" type="button" data-act="admin-draw">${drawLabel()}</button></div>`
       }
     </div></section>`;
   }
@@ -1359,12 +1367,13 @@ const actions = {
   async 'admin-draw'() {
     const r = round();
     const again = Boolean(S.lots && S.lots.drawn_at);
-    const names = members().map((p) => p.name).join(', ');
+    if (drawers().length < 3) return toast('Zum Auslosen müssen mindestens 3 Personen mitwichteln.', 'is-error');
+    const names = drawers().map((p) => p.name).join(', ');
     const msg = again
-      ? `${r.title} neu auslosen? Alle bisherigen Lose werden ungültig${S.lots.lots.some((l) => l.opened) ? ', auch die schon geöffneten. Sag am besten allen Bescheid' : ''}.`
+      ? `${r.title} neu auslosen? Alle bisherigen Lose werden ungültig${S.lots.lots.some((l) => l.opened) ? ', auch die schon geöffneten. Sag am besten allen Bescheid' : ''}.\n\nMit dabei: ${names}`
       : `Lose für ${r.title} ziehen?\n\nMit dabei: ${names}`;
     if (!confirm(msg)) return;
-    await adminCall(`/api/admin/draws/${r.id}`, { method: 'POST', body: { replace: again } }, 'Ausgelost! Alle finden ihr Los jetzt oben auf der Seite.');
+    await adminCall(`/api/admin/draws/${r.id}`, { method: 'POST', body: { replace: again, skips: S.lots.skips } }, 'Ausgelost! Die Lose liegen jetzt oben auf der Seite.');
   },
   async 'admin-del-draw'() {
     const r = round();
@@ -2148,6 +2157,11 @@ document.addEventListener('submit', (ev) => {
 document.addEventListener('change', (ev) => {
   if (ev.target.matches('[data-act="round-select"]')) {
     actions.round({ dataset: { id: ev.target.value } });
+  }
+  if (ev.target.matches('[data-lot-member]') && S.lots) {
+    S.lots.skips = [...document.querySelectorAll('[data-lot-member]:not(:checked)')].map((c) => parseInt(c.value, 10));
+    $('[data-act="admin-draw"]').textContent = drawLabel();
+    api(`/api/admin/draws/${S.lots.round_id}`, { method: 'PATCH', body: { skips: S.lots.skips }, admin: true }).catch((e) => toast(e.message, 'is-error'));
   }
   if (ev.target.dataset.sheet) {
     S.sheet[ev.target.dataset.sheet] = ev.target.value;

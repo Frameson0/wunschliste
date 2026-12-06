@@ -138,16 +138,27 @@ const hasDraw = async (env, roundId) =>
 
 // Stand der Auslosung für die Verwaltung. Absichtlich ohne die Paare: Eric wichtelt selbst mit.
 async function drawStatus(env, roundId) {
-  const [lots, excl] = await env.DB.batch([
+  const [lots, excl, skips] = await env.DB.batch([
     env.DB.prepare('SELECT giver_id, created_at, revealed_at FROM draws WHERE round_id = ? ORDER BY giver_id').bind(roundId),
     env.DB.prepare('SELECT a_id, b_id FROM draw_exclusions WHERE round_id = ?').bind(roundId),
+    env.DB.prepare('SELECT person_id FROM draw_skips WHERE round_id = ?').bind(roundId),
   ]);
   return {
     round_id: roundId,
     drawn_at: lots.results.length ? lots.results[0].created_at : null,
     lots: lots.results.map((l) => ({ person_id: l.giver_id, opened: Boolean(l.revealed_at) })),
     exclusions: excl.results.map((e) => [e.a_id, e.b_id]),
+    skips: skips.results.map((x) => x.person_id),
   };
+}
+
+// Wer nicht mitwichtelt, aber trotzdem einen Wunschzettel hat
+async function saveSkips(env, roundId, list) {
+  const ids = list.map(intOrNull).filter(Boolean);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM draw_skips WHERE round_id = ?').bind(roundId),
+    ...ids.map((x) => env.DB.prepare('INSERT OR IGNORE INTO draw_skips (round_id, person_id) VALUES (?, ?)').bind(roundId, x)),
+  ]);
 }
 
 async function state(env, { familyId, roundId, viewerId }) {
@@ -451,6 +462,10 @@ async function route(request, env, url) {
 
       if (m === 'PATCH') {
         const d = await body(request);
+        if (Array.isArray(d.skips)) {
+          await saveSkips(env, round.id, d.skips);
+          return json(await drawStatus(env, round.id));
+        }
         if (!Array.isArray(d.exclusions)) fail(400, 'Es fehlen die Paare.');
         const pairs = d.exclusions
           .map((x) => (Array.isArray(x) ? x.map(intOrNull).sort((x1, x2) => x1 - x2) : []))
@@ -468,9 +483,13 @@ async function route(request, env, url) {
         const d = await body(request);
         // Schutz vor Doppeltipp: Eine bestehende Auslosung wird nur ausdrücklich ersetzt
         if (!d.replace && (await hasDraw(env, round.id))) fail(409, 'In dieser Gruppe ist schon ausgelost.');
-        const ids = (await env.DB.prepare('SELECT person_id FROM round_members WHERE round_id = ?').bind(round.id).all()).results.map((x) => x.person_id);
-        if (ids.length < 3) fail(400, 'Zum Auslosen müssen mindestens 3 Personen mitmachen.');
-        const pairs = drawPairs(ids, (await drawStatus(env, round.id)).exclusions);
+        if (Array.isArray(d.skips)) await saveSkips(env, round.id, d.skips);
+        const { exclusions, skips } = await drawStatus(env, round.id);
+        const ids = (await env.DB.prepare('SELECT person_id FROM round_members WHERE round_id = ?').bind(round.id).all()).results
+          .map((x) => x.person_id)
+          .filter((x) => !skips.includes(x));
+        if (ids.length < 3) fail(400, 'Zum Auslosen müssen mindestens 3 Personen mitwichteln.');
+        const pairs = drawPairs(ids, exclusions);
         if (!pairs) fail(400, 'Mit diesen Ausnahmen geht die Auslosung nicht auf. Nimm eine Ausnahme heraus.');
         await env.DB.batch([
           env.DB.prepare('DELETE FROM draws WHERE round_id = ?').bind(round.id),
@@ -539,9 +558,6 @@ async function route(request, env, url) {
         if (!familyId) fail(400, 'Es fehlt die Familie.');
         const color = isColor(d.color) ? d.color : '#C42F45';
         const joinRound = intOrNull(d.join_round_id);
-        if (joinRound && (await hasDraw(env, joinRound))) {
-          fail(409, 'In dieser Gruppe ist schon ausgelost. Lösch zuerst die Auslosung oder nimm den Haken bei „macht mit“ heraus.');
-        }
         // Gibt es die Person schon (z. B. aus der anderen Familie)? Dann nur verknüpfen.
         let person = await env.DB.prepare('SELECT id, name, color, about FROM people WHERE name = ? COLLATE NOCASE').bind(name).first();
         const existed = Boolean(person);
@@ -607,6 +623,7 @@ async function route(request, env, url) {
         if (open) fail(409, `Diese Person hat ein Los in „${open.title}“. Lösch dort zuerst die Auslosung.`);
         await env.DB.batch([
           env.DB.prepare('DELETE FROM draws WHERE (giver_id = ? OR receiver_id = ?) AND round_id IN (SELECT id FROM rounds WHERE family_id = ?)').bind(id, id, familyId),
+          env.DB.prepare('DELETE FROM draw_skips WHERE person_id = ? AND round_id IN (SELECT id FROM rounds WHERE family_id = ?)').bind(id, familyId),
           env.DB.prepare('DELETE FROM draw_exclusions WHERE (a_id = ? OR b_id = ?) AND round_id IN (SELECT id FROM rounds WHERE family_id = ?)').bind(id, id, familyId),
           env.DB.prepare('DELETE FROM items WHERE person_id = ? AND round_id IN (SELECT id FROM rounds WHERE family_id = ?)').bind(id, familyId),
           env.DB.prepare('DELETE FROM round_members WHERE person_id = ? AND round_id IN (SELECT id FROM rounds WHERE family_id = ?)').bind(id, familyId),
@@ -679,10 +696,10 @@ async function route(request, env, url) {
         ];
         if (Array.isArray(d.member_ids)) {
           const ids = [...new Set(d.member_ids.map(intOrNull).filter(Boolean))];
-          const before = (await env.DB.prepare('SELECT person_id FROM round_members WHERE round_id = ?').bind(id).all()).results.map((x) => x.person_id);
-          const changed = ids.length !== before.length || ids.some((x) => !before.includes(x));
-          if (changed && (await hasDraw(env, id))) {
-            fail(409, 'Hier ist schon ausgelost. Lösch zuerst die Auslosung, dann kannst du ändern, wer mitmacht.');
+          // Wer ein Los hat, darf nicht einfach verschwinden. Dazukommen geht, dann eben ohne Los.
+          const givers = (await env.DB.prepare('SELECT giver_id FROM draws WHERE round_id = ?').bind(id).all()).results;
+          if (givers.some((x) => !ids.includes(x.giver_id))) {
+            fail(409, 'Wer schon ein Los hat, kann nicht aus der Gruppe. Lösch zuerst die Auslosung.');
           }
           stmts.push(env.DB.prepare('DELETE FROM round_members WHERE round_id = ?').bind(id));
           ids.forEach((pid) =>
@@ -696,6 +713,7 @@ async function route(request, env, url) {
         await env.DB.batch([
           env.DB.prepare('DELETE FROM draws WHERE round_id = ?').bind(id),
           env.DB.prepare('DELETE FROM draw_exclusions WHERE round_id = ?').bind(id),
+          env.DB.prepare('DELETE FROM draw_skips WHERE round_id = ?').bind(id),
           env.DB.prepare('DELETE FROM items WHERE round_id = ?').bind(id),
           env.DB.prepare('DELETE FROM round_members WHERE round_id = ?').bind(id),
           env.DB.prepare('DELETE FROM rounds WHERE id = ?').bind(id),
