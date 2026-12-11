@@ -4,7 +4,7 @@ Wunschzettel für die Familie. Man wählt die Liste seiner Familie (z. B. Golden
 
 - **Listen pro Familie und Jahr:** z. B. „Weihnachten 2026“ oder „Geburtstag Eric 27“. Liegt der Termin zwischen 1. Dezember und 6. Januar, sieht die Liste weihnachtlich aus.
 - **Codes:** Jede Person legt ihren Code beim ersten Mal selbst fest. Ohne Code gibt der Server keine Wunschzettel heraus. „Code vergessen“ zeigt ihn nach drei Rückfragen, Eric sieht in der Verwaltung, wer das benutzt hat.
-- **Wichtel-Lose:** In der Verwaltung pro Gruppe auslosen, auf Wunsch mit Paaren, die sich nicht ziehen, und ohne einzelne Personen (z. B. Kinder), die nur einen Wunschzettel haben. Jede Person öffnet oben auf der Seite ihr eigenes Los. Die Paare zeigt die Verwaltung erst auf ausdrücklichen Tipp, sonst gibt der Server sie niemandem heraus, und bei Käufen steht in ausgelosten Gruppen kein Name.
+- **Wichtel-Lose:** In der Verwaltung pro Gruppe auslosen, auf Wunsch mit Paaren, die sich nicht ziehen, und ohne einzelne Personen (z. B. Kinder), die nur einen Wunschzettel haben. Jede Person öffnet oben auf der Seite ihr eigenes Los. Wer wen gezogen hat, sieht nur die Verwaltung, sonst gibt der Server die Paare niemandem heraus, und bei Käufen steht in ausgelosten Gruppen kein Name.
 - **Amazon-Suche im Tool** über SerpApi, Fallback amazonscraperapi, Ergebnisse 24 h zwischengespeichert.
 - **Links aus anderen Shops** mit automatischer Vorschau (Bild, Titel, Preis), Ideen ohne Link, Herzenswunsch, „Gut zu wissen“.
 - **Teilen aus Apps:** Unter Android als App installieren, dann erscheint „Wunschliste“ im Teilen-Menü. Fürs iPhone gibt es eine Kurzbefehl-Anleitung im Tool.

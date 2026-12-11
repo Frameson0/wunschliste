@@ -459,12 +459,10 @@ async function route(request, env, url) {
       const round = await loadRound(env, intOrNull(c));
       if (m === 'GET') {
         const status = await drawStatus(env, round.id);
-        // Wer wen gezogen hat, nur auf ausdrücklichen Wunsch (Eric wichtelt meist selbst mit)
-        if (url.searchParams.get('pairs') === '1') {
-          status.pairs = (
-            await env.DB.prepare('SELECT giver_id, receiver_id FROM draws WHERE round_id = ? ORDER BY giver_id').bind(round.id).all()
-          ).results.map((x) => [x.giver_id, x.receiver_id]);
-        }
+        // Wer wen gezogen hat (nur für die Verwaltung)
+        status.pairs = (
+          await env.DB.prepare('SELECT giver_id, receiver_id FROM draws WHERE round_id = ? ORDER BY giver_id').bind(round.id).all()
+        ).results.map((x) => [x.giver_id, x.receiver_id]);
         return json(status);
       }
       assertEditable(round);
