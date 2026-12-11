@@ -1,5 +1,5 @@
 -- Wichtel-Lose: Wer beschenkt in einer Gruppe wen?
--- Die Paare gibt der Server nur an die Person heraus, die das Los gezogen hat, auch nicht an die Verwaltung.
+-- Die Paare gibt der Server nur an die Person heraus, die das Los gezogen hat, und an die Verwaltung nur auf ausdrücklichen Wunsch.
 CREATE TABLE IF NOT EXISTS draws (
   round_id    INTEGER NOT NULL REFERENCES rounds(id) ON DELETE CASCADE,
   giver_id    INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,

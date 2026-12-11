@@ -36,6 +36,7 @@ const S = {
   pinFirst: '',     // beim ersten Festlegen: der zuerst eingegebene Code
   pins: [],         // Codes für die Verwaltung
   lots: null,       // Stand der Auslosung für die Verwaltung (ohne die Paare)
+  pairs: null,      // Wer wen gezogen hat: nur nach Tippen auf "Anzeigen", gilt für eine Gruppe
   opening: false,   // das eigene Los geht gerade auf
   // In der Testversion gilt auch das Passwort, mit dem du auf der Live-Seite angemeldet bist
   adminKey: store.get(KEYS.admin) || (TEST ? store.get('wunschliste.admin') || '' : ''),
@@ -175,7 +176,9 @@ async function load() {
   S.me = d.viewer && d.members.includes(d.viewer) ? d.viewer : null;
   if (S.adminOk && route().view === 'admin' && d.family) {
     S.pins = await api(`/api/admin/pins?family=${d.family.id}`, { admin: true }).catch(() => []);
-    S.lots = d.round ? await api(`/api/admin/draws/${d.round.id}`, { admin: true }).catch(() => null) : null;
+    const showPairs = Boolean(S.pairs && S.pairs.round_id === (d.round && d.round.id));
+    S.lots = d.round ? await api(`/api/admin/draws/${d.round.id}${showPairs ? '?pairs=1' : ''}`, { admin: true }).catch(() => null) : null;
+    S.pairs = showPairs && S.lots && S.lots.pairs && S.lots.pairs.length ? { round_id: d.round.id, list: S.lots.pairs } : null;
   }
 }
 
@@ -1049,7 +1052,16 @@ function viewAdmin() {
       <ul class="lots__people">${lots.lots.map((l) => `<li class="${l.opened ? 'is-opened' : ''}">${nameOf(l.person_id)} <span>${l.opened ? 'geöffnet' : 'noch zu'}</span></li>`).join('')}</ul>
       ${noLot.length ? `<p class="muted">Ohne Los: ${noLot.map((p) => esc(p.name)).join(', ')}</p>` : ''}
       ${pairs.length ? `<p class="muted">Ziehen sich nicht gegenseitig:</p>${pairList}` : ''}
-      <p class="hint">Wer wen gezogen hat, steht auch hier nicht. So kannst du selbst mitwichteln.</p>
+      ${
+        S.pairs && S.pairs.round_id === r.id
+          ? `<div class="lots__reveal">
+          <p class="lots__label">Wer beschenkt wen?</p>
+          <ul class="lots__pairs">${S.pairs.list.map(([g, to]) => `<li>${nameOf(g)} <span aria-hidden="true">→</span><span class="sr">beschenkt</span> ${nameOf(to)}</li>`).join('')}</ul>
+          <button class="btn btn--ghost btn--small" type="button" data-act="admin-hide-pairs">Wieder verstecken</button>
+        </div>`
+          : `<div><button class="btn btn--ghost" type="button" data-act="admin-show-pairs">Wer hat wen gezogen? Anzeigen</button>
+        <p class="hint">Bleibt versteckt, bis du tippst. So kannst du selbst mitwichteln, ohne dich aus Versehen zu spoilern.</p></div>`
+      }
       ${
         r.is_current
           ? `<div class="actions">
@@ -1375,6 +1387,18 @@ const actions = {
     if (!confirm(msg)) return;
     await adminCall(`/api/admin/draws/${r.id}`, { method: 'POST', body: { replace: again, skips: S.lots.skips } }, 'Ausgelost! Die Lose liegen jetzt oben auf der Seite.');
   },
+  async 'admin-show-pairs'() {
+    const r = round();
+    const me = S.lots && S.lots.lots.some((l) => l.person_id === S.viewer);
+    if (!confirm(`Paare für ${r.title} anzeigen?${me ? '\n\nDann siehst du auch, wer dich gezogen hat.' : ''}`)) return;
+    try {
+      const res = await api(`/api/admin/draws/${r.id}?pairs=1`, { admin: true });
+      S.lots = res;
+      S.pairs = { round_id: r.id, list: res.pairs || [] };
+      render();
+    } catch (e) { toast(e.message, 'is-error'); }
+  },
+  'admin-hide-pairs'() { S.pairs = null; render(); },
   async 'admin-del-draw'() {
     const r = round();
     if (!confirm(`Auslosung für ${r.title} löschen? Alle Lose verschwinden, auch die schon geöffneten.`)) return;
