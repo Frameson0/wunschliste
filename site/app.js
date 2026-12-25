@@ -36,7 +36,8 @@ const S = {
   pinFirst: '',     // beim ersten Festlegen: der zuerst eingegebene Code
   pins: [],         // Codes für die Verwaltung
   lots: null,       // Stand der Auslosung für die Verwaltung (ohne die Paare)
-  opening: false,   // das eigene Los geht gerade auf
+  opening: false,
+  wheel: null,      // Glücksrad: { ids, spinning, angle, winner }   // das eigene Los geht gerade auf
   // In der Testversion gilt auch das Passwort, mit dem du auf der Live-Seite angemeldet bist
   adminKey: store.get(KEYS.admin) || (TEST ? store.get('wunschliste.admin') || '' : ''),
   needAdmin: false,
@@ -393,6 +394,107 @@ function losConfetti(box, color) {
   setTimeout(() => wrap.remove(), 2000);
 }
 
+// ---------- Glücksrad für die Bescherung ----------
+
+const WHEEL_SPIN_MS = 5200;
+
+function wheelSvg(list) {
+  const n = list.length;
+  const R = 100;
+  const seg = (2 * Math.PI) / n;
+  const pt = (a, rr = R) => `${(Math.sin(a) * rr).toFixed(2)} ${(-Math.cos(a) * rr).toFixed(2)}`;
+  const font = n > 8 ? 9 : n > 5 ? 11 : 13;
+  return `<svg class="wheel__svg" viewBox="-104 -104 208 208" aria-hidden="true">
+    <circle r="103" fill="var(--fir)"/>
+    ${list
+      .map((p, i) => {
+        const a0 = i * seg;
+        const mid = a0 + seg / 2;
+        const deg = (mid * 180) / Math.PI;
+        const path = n === 1 ? `<circle r="${R}" fill="${esc(p.color)}"/>` : `<path d="M0 0 L${pt(a0)} A${R} ${R} 0 0 1 ${pt(a0 + seg)} Z" fill="${esc(p.color)}" stroke="#fff" stroke-width="1.5"/>`;
+        const name = p.name.length > 11 ? `${p.name.slice(0, 10)}…` : p.name;
+        return `${path}<text transform="rotate(${deg.toFixed(2)}) translate(0 -58) rotate(90)" text-anchor="middle" dominant-baseline="central" font-size="${font}" font-weight="700" fill="${isLight(p.color) ? '#1e2b3c' : '#fff'}">${esc(name)}</text>`;
+      })
+      .join('')}
+    <circle r="15" fill="#fff" stroke="var(--fir)" stroke-width="3"/>
+  </svg>`;
+}
+
+function renderWheel() {
+  let root = $('#wheel-root');
+  if (!S.wheel) { if (root) root.innerHTML = ''; return; }
+  if (!root) {
+    root = document.createElement('div');
+    root.id = 'wheel-root';
+    document.body.appendChild(root);
+  }
+  const list = S.wheel.ids.map(person).filter(Boolean);
+  const w = S.wheel.winner ? person(S.wheel.winner) : null;
+  const out = members().filter((p) => !S.wheel.ids.includes(p.id));
+  root.innerHTML = `
+  <div class="wheel" role="dialog" aria-modal="true" aria-labelledby="wheel-title">
+    <div class="wheel__card">
+      <button class="wheel__x" type="button" data-act="wheel-close" aria-label="Glücksrad schließen">×</button>
+      <h2 id="wheel-title">${w ? `<span><span class="wheel__win" style="--c:${esc(w.color)}">${esc(w.name)}</span> ist dran!</span>` : 'Wer bekommt das nächste Geschenk?'}</h2>
+      <div class="wheel__stage">
+        <span class="wheel__pointer" aria-hidden="true"></span>
+        <button class="wheel__disc" type="button" data-act="wheel-spin" ${S.wheel.spinning ? 'disabled' : ''} aria-label="Rad drehen" style="transform:rotate(${S.wheel.angle}deg)">${wheelSvg(list)}</button>
+      </div>
+      <p class="wheel__status" role="status">${S.wheel.spinning ? 'Das Rad dreht sich …' : w ? '' : 'Tipp aufs Rad zum Drehen.'}</p>
+      <div class="wheel__btns">
+        ${
+          w && !S.wheel.spinning
+            ? `${list.length > 2 ? `<button class="btn btn--primary" type="button" data-act="wheel-next">Ohne ${esc(w.name)} weiter</button>` : ''}
+               <button class="btn ${list.length > 2 ? 'btn--ghost' : 'btn--primary'}" type="button" data-act="wheel-spin">Noch mal drehen</button>`
+            : ''
+        }
+        ${out.length && !S.wheel.spinning ? `<button class="linklike" type="button" data-act="wheel-reset">Alle wieder aufs Rad (${out.map((p) => esc(p.name)).join(', ')} ${out.length === 1 ? 'ist' : 'sind'} raus)</button>` : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+function spinWheel() {
+  const W = S.wheel;
+  if (!W || W.spinning || !W.ids.length) return;
+  const n = W.ids.length;
+  const buf = new Uint32Array(2);
+  crypto.getRandomValues(buf);
+  const k = buf[0] % n;
+  const seg = 360 / n;
+  // Gewinner-Feld unter den Zeiger oben, irgendwo innerhalb des Felds (nicht genau auf der Kante)
+  const inside = seg * (0.15 + (buf[1] / 2 ** 32) * 0.7);
+  const target = 360 - (k * seg + inside);
+  const base = W.angle - (W.angle % 360);
+  W.angle = base + 360 * 6 + target;
+  W.winner = null;
+  W.spinning = true;
+  renderWheel();
+  const disc = $('.wheel__disc');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (disc) {
+    // Erst die alte Stellung zeigen, dann mit Schwung zur neuen
+    disc.style.transition = 'none';
+    disc.style.transform = `rotate(${base + (W.lastTarget || 0)}deg)`;
+    void disc.offsetWidth;
+    disc.style.transition = calm ? 'none' : `transform ${WHEEL_SPIN_MS}ms cubic-bezier(0.12, 0.6, 0.12, 1)`;
+    disc.style.transform = `rotate(${W.angle}deg)`;
+  }
+  setTimeout(() => {
+    if (S.wheel !== W) return;
+    W.spinning = false;
+    W.winner = W.ids[k];
+    W.lastTarget = target;
+    W.angle = target;
+    renderWheel();
+    const c = $('.wheel__card');
+    const p = person(W.winner);
+    if (c && p && !calm) losConfetti(c, p.color);
+    const b = $('.wheel__btns .btn');
+    if (b) b.focus({ preventScroll: true });
+  }, calm ? 300 : WHEEL_SPIN_MS + 100);
+}
+
 // ---------- Ansichten ----------
 
 function viewTestLogin() {
@@ -580,6 +682,7 @@ function viewHome() {
     <div class="intro">
       <h1>${esc(r ? r.title : 'Wunschliste')}</h1>
       ${facts ? `<p class="facts">${facts}</p>` : ''}
+      ${members().length > 1 ? '<button class="btn btn--ghost wheel-open" type="button" data-act="wheel-open">Glücksrad: Wer bekommt das nächste Geschenk?</button>' : ''}
     </div>
     <div class="sheets">
       ${list
@@ -1212,7 +1315,7 @@ function applyTheme() {
 
 function busyTyping() {
   const a = document.activeElement;
-  return Boolean(S.opening || S.pinFor || S.draft || S.editing || S.sheet.open || S.tour || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)));
+  return Boolean(S.wheel || S.opening || S.pinFor || S.draft || S.editing || S.sheet.open || S.tour || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)));
 }
 
 async function refresh({ quiet = false } = {}) {
@@ -1412,6 +1515,11 @@ const actions = {
   'tour-back'() { tourGo(-1); },
   'tour-close'() { endTour(); },
   'sheet-close'() { closeSheet(); },
+  'wheel-open'() { S.wheel = { ids: members().map((p) => p.id), spinning: false, angle: 0, winner: null }; renderWheel(); const d = $('.wheel__disc'); if (d) d.focus(); },
+  'wheel-close'() { if (S.wheel && S.wheel.spinning) return; S.wheel = null; renderWheel(); },
+  'wheel-spin'() { spinWheel(); },
+  'wheel-next'() { const W = S.wheel; W.ids = W.ids.filter((id) => id !== W.winner); W.winner = null; W.angle = 0; W.lastTarget = 0; renderWheel(); spinWheel(); },
+  'wheel-reset'() { const W = S.wheel; W.ids = members().map((p) => p.id); W.winner = null; W.angle = 0; W.lastTarget = 0; renderWheel(); },
   'sheet-cat'(el) {
     S.sheet.cat = S.sheet.cat === el.dataset.id ? '' : el.dataset.id;
     document.querySelectorAll('[data-act="sheet-cat"]').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.id === S.sheet.cat)));
@@ -2198,6 +2306,7 @@ document.addEventListener('paste', (ev) => {
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
     if (S.tour) { endTour(); return; }
+    if (S.wheel) { actions['wheel-close'](); return; }
     if (S.sheet.open) { closeSheet(); return; }
     if (S.editing) { S.editing = null; render(); }
     else if (S.draft && !S.draft.loading) { S.draft = null; render(); }
